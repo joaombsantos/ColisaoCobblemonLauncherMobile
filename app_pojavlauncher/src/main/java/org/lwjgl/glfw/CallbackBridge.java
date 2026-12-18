@@ -368,7 +368,30 @@ public class CallbackBridge {
     @Keep @CriticalNative private static native void nativeSendMouseButton(int button, int action, int mods);
     @Keep @CriticalNative private static native void nativeSendScroll(double xoffset, double yoffset);
     @Keep @CriticalNative private static native void nativeSendScreenSize(int width, int height);
-    public static native void nativeSetWindowAttrib(int attrib, int value);
+    // [ANR FIX] A chamada nativa se prende a JVM do jogo (AttachCurrentThread + chamada Java).
+    // Se o jogo estiver em GC/safepoint (carregando mods, celular fraco), ela fica esperando
+    // segundos. Antes era feita na thread de UI -> "Input dispatching timed out" (ANR).
+    // Agora vai para uma thread propria, sempre a mesma (anexa a JVM uma vez so e mantem a ordem).
+    private static native void nativeSetWindowAttrib(int attrib, int value);
+
+    private static final java.util.concurrent.ExecutorService sWindowAttribExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "GLFW-WindowAttrib");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** Avisa o jogo de foco/visibilidade da janela sem travar a thread de UI. */
+    public static void setWindowAttrib(int attrib, int value) {
+        sWindowAttribExecutor.execute(() -> {
+            try {
+                nativeSetWindowAttrib(attrib, value);
+            } catch (Throwable t) {
+                Log.w("CallbackBridge", "setWindowAttrib(" + attrib + ", " + value + ") falhou", t);
+            }
+        });
+    }
+
     private static native ByteBuffer nativeCreateGamepadButtonBuffer();
     private static native ByteBuffer nativeCreateGamepadAxisBuffer();
     static {
